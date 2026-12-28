@@ -33,10 +33,14 @@ local Text = {
         Farming = "<b>สถานะ:</b> กำลังฟาร์ม (",
         GodAxe = "รัวสกิล Axe_God",
         GodBat = "รัวสกิล Bat_God",
+        AntiAxeSlow = "กันสโลตอนใช้สกิลขวาน",
         AutoEmo = "กันดาเมจอัตโนมัติ (EmoDefC)",
         AutoHeal = "ฮีลอัตโนมัติ",
         AutoDodge = "แดชหลบอัตโนมัติ",
         AutoLock = "ล็อกเป้าหมายผู้เล่นใกล้สุด",
+        AutoKill = "Auto Kill ผู้เล่นที่เลือก",
+        KillTarget = "เลือกผู้เล่นเป้าหมาย",
+        RefreshKillList = "รีเฟรชรายชื่อผู้เล่น",
         NorthFarm = "โหมดฟาร์มโซน North Pole",
         EquipAxe = "หยิบขวาน (Axe)",
         EquipBat = "หยิบไม้เบสบอล (Bat)",
@@ -58,10 +62,14 @@ local Text = {
         Farming = "<b>Status:</b> Farming (",
         GodAxe = "Spam Axe_God",
         GodBat = "Spam Bat_God",
+        AntiAxeSlow = "No Axe Skill Slow",
         AutoEmo = "Auto EmoDefC",
         AutoHeal = "Auto Heal",
         AutoDodge = "Auto Dodge",
         AutoLock = "Lock Nearest Target",
+        AutoKill = "Auto Kill Selected Player",
+        KillTarget = "Select Target Player",
+        RefreshKillList = "Refresh Target List",
         NorthFarm = "North Pole Farm Mode",
         EquipAxe = "Equip Axe",
         EquipBat = "Equip Baseball Bat",
@@ -169,6 +177,12 @@ local function otherPlayers()
     return names
 end
 
+local function fireAttackRemotes()
+    pcall(function() Remote.Axe_God:FireServer() end)
+    pcall(function() Remote.Bat_God:FireServer() end)
+    pcall(function() Remote.Axe:FireServer() end)
+end
+
 local function mapModels(limit)
     local out, seen = {}, {}
     for _, inst in ipairs(workspace:GetChildren()) do
@@ -248,6 +262,30 @@ table.insert(connections, LocalPlayer.CharacterAdded:Connect(function()
     if movementTouched then
         task.wait(0.5)
         applyMovement()
+    end
+end))
+
+table.insert(connections, RunService.Stepped:Connect(function()
+    if not flags.AntiAxeSlow and not flags.GodAxe and not flags.AutoKill then
+        return
+    end
+    local hum = humanoid()
+    if not hum then
+        return
+    end
+    local targetSpeed = movementTouched and (flags.WalkSpeed or 16) or 16
+    if hum.WalkSpeed < targetSpeed then
+        hum.WalkSpeed = targetSpeed
+    end
+    local char = LocalPlayer.Character
+    if char then
+        for _, obj in ipairs(char:GetDescendants()) do
+            if obj:IsA("BodyVelocity") or obj:IsA("LinearVelocity") or obj:IsA("VectorForce") then
+                if obj.Name:lower():find("slow") or obj.Name:lower():find("axe") then
+                    obj:Destroy()
+                end
+            end
+        end
     end
 end))
 
@@ -398,6 +436,13 @@ infoSection:AddButton({
 local aimSection = combatTab:CreateSection({ Name = "Skills & Defense", Side = "left", Icon = "target" })
 
 aimSection:AddToggle({
+    Name = Text[lang].AntiAxeSlow,
+    Icon = "rocket",
+    Value = true,
+    Flag = "AntiAxeSlow",
+})
+
+aimSection:AddToggle({
     Name = Text[lang].GodAxe,
     Icon = "sword",
     Flag = "GodAxe",
@@ -472,7 +517,47 @@ aimSection:AddToggle({
     end,
 })
 
-local lockSection = combatTab:CreateSection({ Name = "Target Lock", Side = "right", Icon = "shield" })
+local lockSection = combatTab:CreateSection({ Name = "Auto Kill & Lock", Side = "right", Icon = "shield" })
+
+local killDropdown = lockSection:AddDropdown({
+    Name = Text[lang].KillTarget,
+    Icon = "users",
+    List = otherPlayers(),
+    Flag = "KillTarget",
+})
+
+lockSection:AddButton({
+    Name = Text[lang].RefreshKillList,
+    Icon = "repeat",
+    Callback = function()
+        killDropdown:UpdateList(otherPlayers())
+    end,
+})
+
+lockSection:AddToggle({
+    Name = Text[lang].AutoKill,
+    Icon = "sword",
+    Flag = "AutoKill",
+    Callback = function(state)
+        if not state then return end
+        task.spawn(function()
+            while flags.AutoKill do
+                local targetName = flags.KillTarget
+                local target = targetName and Players:FindFirstChild(targetName)
+                local tChar = target and target.Character
+                local tRoot = tChar and tChar:FindFirstChild("HumanoidRootPart")
+                local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
+                local root = rootPart()
+                if root and tRoot and tHum and tHum.Health > 0 then
+                    root.CFrame = tRoot.CFrame * CFrame.new(0, 0, 3)
+                    root.CFrame = CFrame.lookAt(root.Position, Vector3.new(tRoot.Position.X, root.Position.Y, tRoot.Position.Z))
+                    fireAttackRemotes()
+                end
+                task.wait(0.08)
+            end
+        end)
+    end,
+})
 
 lockSection:AddToggle({
     Name = Text[lang].AutoLock,
@@ -692,11 +777,22 @@ playersSection:AddButton({
     Icon = "repeat",
     Callback = function()
         targetDropdown:UpdateList(otherPlayers())
+        killDropdown:UpdateList(otherPlayers())
     end,
 })
 
-table.insert(connections, Players.PlayerAdded:Connect(function() targetDropdown:UpdateList(otherPlayers()) end))
-table.insert(connections, Players.PlayerRemoving:Connect(function() task.defer(function() targetDropdown:UpdateList(otherPlayers()) end) end))
+table.insert(connections, Players.PlayerAdded:Connect(function()
+    local list = otherPlayers()
+    targetDropdown:UpdateList(list)
+    killDropdown:UpdateList(list)
+end))
+table.insert(connections, Players.PlayerRemoving:Connect(function()
+    task.defer(function()
+        local list = otherPlayers()
+        targetDropdown:UpdateList(list)
+        killDropdown:UpdateList(list)
+    end)
+end))
 
 playersSection:AddTextbox({
     Name = "Position Name",
